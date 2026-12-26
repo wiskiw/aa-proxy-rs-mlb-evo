@@ -1,0 +1,58 @@
+# Builds aa-proxy-rs from this commit for the Milk-V Duo S with the same
+# buildroot tree, toolchain and libraries as the v1.4.0 release image
+# (aa-proxy/buildroot 9697855), and uploads only the binary.
+name: Duo S binary (buildroot 9697855)
+
+on:
+  push:
+    branches: ['duos/**']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout aa-proxy/buildroot
+        uses: actions/checkout@v5
+        with:
+          repository: aa-proxy/buildroot
+          ref: 969785553f8a4882b3c6f6d021c70c04cbc0a038
+          submodules: recursive
+
+      - name: Point aa-proxy-rs at this commit
+        run: |
+          set -e
+          MK=external/package/aa-proxy-rs/aa-proxy-rs.mk
+          sed -i \
+            -e "s|^AA_PROXY_RS_VERSION = .*|AA_PROXY_RS_VERSION = ${GITHUB_SHA}|" \
+            -e "s|^AA_PROXY_RS_SITE = .*|AA_PROXY_RS_SITE = https://github.com/${GITHUB_REPOSITORY}.git|" \
+            "$MK"
+          grep -E '^AA_PROXY_RS_(VERSION|SITE) |openssl-backend' "$MK"
+
+      - name: Build Docker image
+        run: CONTAINER_ENGINE=docker ./docker-dev.sh build
+
+      - name: Build milkv-duos
+        run: CONTAINER_ENGINE=docker ./docker-dev.sh milkv-duos --rmwork
+
+      - name: Collect binary
+        run: |
+          set -e
+          mkdir out
+          cp buildroot/output/milkv-duos/target/usr/bin/aa-proxy-rs out/
+          (cd out && sha256sum aa-proxy-rs | tee aa-proxy-rs.sha256)
+          file out/aa-proxy-rs
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: aa-proxy-rs-milkv-duos
+          path: out/
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: milkv-duos-build-log
+          path: buildroot/output/milkv-duos/build.log
+          if-no-files-found: warn
