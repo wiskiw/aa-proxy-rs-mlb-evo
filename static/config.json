@@ -438,6 +438,18 @@
           "typ": "string",
           "description": "TLS backend used for MITM: \"rustls\" (default) or \"openssl\". rustls suits modern head units. Use \"openssl\" for legacy head units that only offer cipher suites rustls does not implement, such as TLS_RSA_WITH_AES_128_CBC_SHA (0x002F). \"openssl\" needs a binary built with the openssl-backend cargo feature (on by default). Without it, rustls is used."
         },
+        "tls_ciphers_hu": {
+          "typ": "string",
+          "description": "TLS 1.2 cipher list toward the head unit (aa-proxy is the TLS server), OpenSSL syntax, e.g. \"ECDHE-RSA-AES128-GCM-SHA256:DEFAULT\". When set, this order wins over the head unit's. Keep \":DEFAULT\" at the end so head units that offer none of the listed suites still connect. The suites the head unit offers are logged as \"TLS ClientHello offers\". Empty (default) = backend default.",
+          "requires": "mitm",
+          "advanced": true
+        },
+        "tls_ciphers_md": {
+          "typ": "string",
+          "description": "TLS 1.2 cipher list offered to the phone (aa-proxy is the TLS client), OpenSSL syntax, e.g. \"ECDHE-RSA-CHACHA20-POLY1305\". The phone picks from this list, so to force a suite, list only that suite. If the phone supports none of them, Android Auto will not connect. Empty (default) = backend default.",
+          "requires": "mitm",
+          "advanced": true
+        },
         "media_dump_base_port": {
           "typ": "integer",
           "description": "Base TCP port for raw decrypted media stream dumping/debugging. Requires `mitm = true`.\n\nOne TCP listener is created per media sink using fixed offsets:\n+0 main video,\n+1 cluster video,\n+2 auxiliary video,\n+3 guidance/TTS audio,\n+4 system audio,\n+5 media audio,\n+6 telephony audio.\n\nExample: `12345` exposes main video on `tcp://127.0.0.1:12345`.\nUseful for ffplay/VLC debugging and stream inspection.\n\nSet to 0 or leave unset to disable.",

@@ -4591,10 +4591,15 @@ pub async fn proxy<D: IoDeviceTrait>(
     }
 
     let tls_backend = TlsBackend::from_config(&cfg.tls_backend);
+    let tls_ciphers = match proxy_type {
+        ProxyType::HeadUnit => cfg.tls_ciphers_hu.clone(),
+        ProxyType::MobileDevice => cfg.tls_ciphers_md.clone(),
+    };
     let (mut ssl_conn, mut mem_buf) = match crate::ssl::ssl_builder(
         tls_backend,
         proxy_type,
         KEYS_PATH,
+        &tls_ciphers,
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -4676,9 +4681,10 @@ pub async fn proxy<D: IoDeviceTrait>(
                     );
                     if !still_handshaking {
                         info!(
-                            "{} 🔒 SSL init complete, negotiated cipher: <b><blue>{}</>",
+                            "{} 🔒 SSL init complete, negotiated cipher: <b><blue>{}</> (configured list: {})",
                             get_name(proxy_type),
                             ssl_conn.cipher_suite(),
+                            if tls_ciphers.trim().is_empty() { "default" } else { tls_ciphers.trim() },
                         );
                     }
                 }
@@ -4768,9 +4774,10 @@ pub async fn proxy<D: IoDeviceTrait>(
                     );
                     if !still_handshaking {
                         info!(
-                            "{} 🔒 SSL init complete, negotiated cipher: <b><blue>{}</>",
+                            "{} 🔒 SSL init complete, negotiated cipher: <b><blue>{}</> (configured list: {})",
                             get_name(proxy_type),
                             ssl_conn.cipher_suite(),
+                            if tls_ciphers.trim().is_empty() { "default" } else { tls_ciphers.trim() },
                         );
                     }
                 }

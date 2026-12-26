@@ -219,19 +219,25 @@ impl AaConnection {
 // ---------------------------------------------------------------------------
 
 /// Build a TLS connection for the given proxy side using the selected backend.
+///
+/// `ciphers` is an OpenSSL-style TLS 1.2 cipher string (`tls_ciphers_hu` /
+/// `tls_ciphers_md` in the config). Empty keeps the backend default. On the
+/// server side (toward the head unit) a non-empty list also makes our order
+/// win over the client's.
 pub fn ssl_builder(
     backend: TlsBackend,
     proxy_type: ProxyType,
     keys_path: &str,
+    ciphers: &str,
 ) -> Result<(AaConnection, SslMemBuf)> {
     match backend {
         TlsBackend::Rustls => {
-            let (conn, buf) = ssl_rustls::ssl_builder(proxy_type, keys_path)?;
+            let (conn, buf) = ssl_rustls::ssl_builder(proxy_type, keys_path, ciphers)?;
             Ok((AaConnection::Rustls(conn), SslMemBuf::Rustls(buf)))
         }
         #[cfg(feature = "openssl-backend")]
         TlsBackend::OpenSsl => {
-            let (conn, buf) = ssl_openssl::ssl_builder(proxy_type, keys_path)?;
+            let (conn, buf) = ssl_openssl::ssl_builder(proxy_type, keys_path, ciphers)?;
             Ok((AaConnection::OpenSsl(conn), SslMemBuf::OpenSsl(buf)))
         }
     }

@@ -762,6 +762,13 @@ pub struct AppConfig {
     /// "openssl" needs a build with the `openssl-backend` cargo feature (on by
     /// default). Without it, rustls is used and a warning is logged at startup.
     pub tls_backend: String,
+    /// MITM TLS 1.2 cipher list toward the head unit (we are the TLS server),
+    /// OpenSSL syntax, e.g. "ECDHE-RSA-AES128-GCM-SHA256:DEFAULT". When set,
+    /// our order wins over the head unit's. Empty (default) = backend default.
+    pub tls_ciphers_hu: String,
+    /// MITM TLS 1.2 cipher list offered to the phone (we are the TLS client),
+    /// OpenSSL syntax. The phone picks from it. Empty (default) = backend default.
+    pub tls_ciphers_md: String,
     pub dpi: u16,
     pub audio_max_unacked: u8,
     pub add_vendor_channel: bool,
@@ -1293,6 +1300,8 @@ impl Default for AppConfig {
             bt_connect_attempt_timeout_secs: 0,
             mitm: false,
             tls_backend: "rustls".into(),
+            tls_ciphers_hu: String::new(),
+            tls_ciphers_md: String::new(),
             dpi: 0,
             audio_max_unacked: 0,
             add_vendor_channel: true,
@@ -1773,6 +1782,8 @@ impl AppConfig {
         doc["bt_connect_attempt_timeout_secs"] = value(self.bt_connect_attempt_timeout_secs as i64);
         doc["mitm"] = value(self.mitm);
         doc["tls_backend"] = value(self.tls_backend.to_string());
+        doc["tls_ciphers_hu"] = value(self.tls_ciphers_hu.to_string());
+        doc["tls_ciphers_md"] = value(self.tls_ciphers_md.to_string());
         doc["dpi"] = value(self.dpi as i64);
         doc["audio_max_unacked"] = value(self.audio_max_unacked as i64);
         doc["add_vendor_channel"] = value(self.add_vendor_channel);

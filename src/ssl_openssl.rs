@@ -16,7 +16,10 @@
 //! cipher list and no security level — it is deliberately left as it was.
 
 use crate::mitm::ProxyType;
-use openssl::ssl::{ErrorCode, Ssl, SslContextBuilder, SslFiletype, SslMethod, SslStream};
+use openssl::ssl::{
+    ClientHelloResponse, ErrorCode, Ssl, SslContextBuilder, SslFiletype, SslMethod, SslOptions,
+    SslRef, SslStream,
+};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -233,9 +236,17 @@ impl AaConnection {
 ///   ProxyType::MobileDevice -> act as HeadUnit toward the phone, "hu" certs,
 ///                              set_connect_state() (SSL client)
 ///
-/// Deliberately sets no cipher list and no security level: OpenSSL's defaults
-/// already include the legacy suites old head units require.
-pub fn ssl_builder(proxy_type: ProxyType, keys_path: &str) -> Result<(AaConnection, SslMemBuf)> {
+/// With an empty `ciphers` string no cipher list and no security level are
+/// set: OpenSSL's defaults already include the legacy suites old head units
+/// require. A non-empty `ciphers` string is passed to `SSL_CTX_set_cipher_list`
+/// (TLS 1.2 suites, e.g. "ECDHE-RSA-CHACHA20-POLY1305:DEFAULT"); unauthenticated
+/// and NULL-encryption suites are always stripped from it. On the server side
+/// (toward the head unit) our order then wins over the head unit's.
+pub fn ssl_builder(
+    proxy_type: ProxyType,
+    keys_path: &str,
+    ciphers: &str,
+) -> Result<(AaConnection, SslMemBuf)> {
     let mut ctx_builder = SslContextBuilder::new(SslMethod::tls())?;
 
     let prefix = match proxy_type {
@@ -250,6 +261,24 @@ pub fn ssl_builder(proxy_type: ProxyType, keys_path: &str) -> Result<(AaConnecti
 
     ctx_builder.set_min_proto_version(Some(openssl::ssl::SslVersion::TLS1_2))?;
     ctx_builder.set_options(openssl::ssl::SslOptions::NO_TLSV1_3);
+
+    let ciphers = ciphers.trim();
+    if !ciphers.is_empty() {
+        ctx_builder.set_cipher_list(&format!("{ciphers}:!aNULL:!eNULL"))?;
+        if proxy_type == ProxyType::HeadUnit {
+            ctx_builder.set_options(SslOptions::CIPHER_SERVER_PREFERENCE);
+        }
+    }
+    if proxy_type == ProxyType::HeadUnit {
+        // Read-only: log what the head unit offers, so a cipher preference
+        // can be chosen from what it actually supports.
+        ctx_builder.set_client_hello_callback(|ssl, _alert| {
+            if let Some(raw) = ssl.client_hello_ciphers() {
+                log::info!("[HU] TLS ClientHello offers: {}", describe_cipher_ids(ssl, raw));
+            }
+            Ok(ClientHelloResponse::SUCCESS)
+        });
+    }
 
     let openssl_ctx = ctx_builder.build();
     let mut ssl = Ssl::new(&openssl_ctx)?;
@@ -275,6 +304,20 @@ pub fn ssl_builder(proxy_type: ProxyType, keys_path: &str) -> Result<(AaConnecti
         },
         mem_buf,
     ))
+}
+
+/// Render the raw cipher IDs of a ClientHello as "NAME, NAME, 0xABCD, ...".
+/// Suites OpenSSL does not know are shown as hex IDs.
+fn describe_cipher_ids(ssl: &SslRef, raw: &[u8]) -> String {
+    raw.chunks_exact(2)
+        .map(|id| {
+            ssl.bytes_to_cipher_list(id, false)
+                .ok()
+                .and_then(|l| l.suites.iter().next().map(|c| c.name().to_string()))
+                .unwrap_or_else(|| format!("0x{:02X}{:02X}", id[0], id[1]))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 // ---------------------------------------------------------------------------
@@ -309,9 +352,9 @@ mod tests {
         };
 
         // HeadUnit side = SSL server (md certs); MobileDevice side = SSL client (hu certs)
-        let (mut srv, mut srv_buf) = ssl_builder(ProxyType::HeadUnit, &keys).expect("server build");
+        let (mut srv, mut srv_buf) = ssl_builder(ProxyType::HeadUnit, &keys, "").expect("server build");
         let (mut cli, mut cli_buf) =
-            ssl_builder(ProxyType::MobileDevice, &keys).expect("client build");
+            ssl_builder(ProxyType::MobileDevice, &keys, "").expect("client build");
 
         let mut flights = 0;
         for _ in 0..32 {
@@ -368,7 +411,7 @@ mod tests {
     #[test]
     fn empty_membuf_is_not_an_error() {
         let Some(keys) = keys_path() else { return };
-        let (mut srv, mut buf) = ssl_builder(ProxyType::HeadUnit, &keys).expect("build");
+        let (mut srv, mut buf) = ssl_builder(ProxyType::HeadUnit, &keys, "").expect("build");
         // Nothing fed in at all — process must succeed and stay handshaking.
         let still = srv.process(&mut buf).expect("empty process must not error");
         assert!(still, "should still be handshaking with no input");
@@ -379,8 +422,8 @@ mod tests {
     #[test]
     fn partial_records_are_tolerated() {
         let Some(keys) = keys_path() else { return };
-        let (mut srv, mut srv_buf) = ssl_builder(ProxyType::HeadUnit, &keys).expect("server");
-        let (mut cli, mut cli_buf) = ssl_builder(ProxyType::MobileDevice, &keys).expect("client");
+        let (mut srv, mut srv_buf) = ssl_builder(ProxyType::HeadUnit, &keys, "").expect("server");
+        let (mut cli, mut cli_buf) = ssl_builder(ProxyType::MobileDevice, &keys, "").expect("client");
 
         cli.process(&mut cli_buf).expect("client hello");
         let hello = cli_buf.drain_outgoing();

@@ -99,6 +99,63 @@ fn default_provider() -> Arc<CryptoProvider> {
     Arc::new(aws_lc_rs::default_provider())
 }
 
+/// Map an OpenSSL TLS 1.2 suite name to its IANA name (as rustls prints it).
+fn openssl_to_iana(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "ECDHE-RSA-AES128-GCM-SHA256" => "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+        "ECDHE-RSA-AES256-GCM-SHA384" => "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+        "ECDHE-RSA-CHACHA20-POLY1305" => "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+        "ECDHE-ECDSA-AES128-GCM-SHA256" => "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+        "ECDHE-ECDSA-AES256-GCM-SHA384" => "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+        "ECDHE-ECDSA-CHACHA20-POLY1305" => "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+        _ => return None,
+    })
+}
+
+/// Provider whose cipher suites follow `ciphers`, a colon separated list of
+/// OpenSSL or IANA suite names; `DEFAULT` appends the remaining default suites.
+/// Names rustls does not implement are skipped with a warning. An empty list,
+/// or one that matches nothing, gives the default provider.
+fn provider_with_ciphers(ciphers: &str) -> Arc<CryptoProvider> {
+    let base = aws_lc_rs::default_provider();
+    let mut chosen: Vec<rustls::SupportedCipherSuite> = Vec::new();
+    let push = |s: rustls::SupportedCipherSuite, chosen: &mut Vec<_>| {
+        if !chosen
+            .iter()
+            .any(|c: &rustls::SupportedCipherSuite| c.suite() == s.suite())
+        {
+            chosen.push(s);
+        }
+    };
+    for name in ciphers.split(':').map(str::trim).filter(|n| !n.is_empty()) {
+        if name.eq_ignore_ascii_case("DEFAULT") {
+            for s in &base.cipher_suites {
+                push(*s, &mut chosen);
+            }
+            continue;
+        }
+        let iana = openssl_to_iana(name).unwrap_or(name);
+        match base
+            .cipher_suites
+            .iter()
+            .find(|s| format!("{:?}", s.suite()).eq_ignore_ascii_case(iana))
+        {
+            Some(s) => push(*s, &mut chosen),
+            None => log::warn!("rustls: cipher suite {name:?} not supported, skipped"),
+        }
+    }
+    if chosen.is_empty() {
+        if !ciphers.trim().is_empty() {
+            log::warn!("rustls: no usable suite in {ciphers:?}, using defaults");
+        }
+        return Arc::new(base);
+    }
+    Arc::new(CryptoProvider {
+        cipher_suites: chosen,
+        ..base
+    })
+}
+
 /// ServerCertVerifier that accepts any certificate, including V1.
 /// Used on the HeadUnit path where we connect as a client toward the real HU.
 #[derive(Debug)]
@@ -432,7 +489,14 @@ fn load_cert_and_key(
 /// SSL role mapping (identical to original openssl ssl_builder):
 ///   ProxyType::HeadUnit     → set_accept_state() → TLS **server** (phone connects to us)
 ///   ProxyType::MobileDevice → set_connect_state() → TLS **client** (we connect to HU)
-pub fn ssl_builder(proxy_type: ProxyType, keys_path: &str) -> Result<(AaConnection, SslMemBuf)> {
+///
+/// `ciphers` orders/limits the TLS 1.2 suites (see `provider_with_ciphers`).
+/// On the server side a non-empty list also makes our order win.
+pub fn ssl_builder(
+    proxy_type: ProxyType,
+    keys_path: &str,
+    ciphers: &str,
+) -> Result<(AaConnection, SslMemBuf)> {
     let prefix = match proxy_type {
         ProxyType::HeadUnit => "md",
         ProxyType::MobileDevice => "hu",
@@ -442,7 +506,7 @@ pub fn ssl_builder(proxy_type: ProxyType, keys_path: &str) -> Result<(AaConnecti
     let (certs, key) = load_cert_and_key(&cert_path, &key_path)?;
 
     let mem_buf = SslMemBuf::new();
-    let provider = default_provider();
+    let provider = provider_with_ciphers(ciphers);
 
     let conn = match proxy_type {
         ProxyType::HeadUnit => {
@@ -460,6 +524,8 @@ pub fn ssl_builder(proxy_type: ProxyType, keys_path: &str) -> Result<(AaConnecti
             config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
             // Send no tickets so the peer cannot try to resume.
             config.send_tls13_tickets = 0;
+            // With an explicit cipher list our order wins over the head unit's.
+            config.ignore_client_order = !ciphers.trim().is_empty();
             AaConnection::Server(rustls::ServerConnection::new(Arc::new(config))?)
         }
         ProxyType::MobileDevice => {
