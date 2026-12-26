@@ -107,6 +107,10 @@ struct Args {
     /// overriding the configured `webserver` bind address
     #[clap(long, value_name = "BIND_ADDR")]
     web_only: Option<Option<String>>,
+
+    /// Benchmark the MITM TLS suites on this CPU (MiB per case, default 8) and exit
+    #[clap(long, hide = true, value_name = "MIB")]
+    tls_bench: Option<Option<usize>>,
 }
 
 fn configure_kernel_module_path_for_config(cfg: &AppConfig) {
@@ -1533,6 +1537,11 @@ fn main() -> Result<()> {
 
     // CLI arguments
     let args = Args::parse();
+
+    if let Some(mib) = args.tls_bench {
+        aa_proxy_rs::tls_bench::run(aa_proxy_rs::base_config_dir!(), mib.unwrap_or(8).max(1));
+        return Ok(());
+    }
 
     // parse config
     let mut config = match AppConfig::load(args.config.clone()) {
